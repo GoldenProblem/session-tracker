@@ -1,46 +1,61 @@
 from flask import Blueprint, jsonify, request
+from app.routes.auth import current_user_id
+from app.services.session_service import create_session, delete_session, list_sessions
 
-from app.models import Session, db
-from app.services.session_service import create_session, list_sessions
+sessions_bp = Blueprint("sessions", __name__, url_prefix="/api/sessions")
 
-sessions_bp = Blueprint("sessions", __name__)
+
+def _require_user():
+    uid = current_user_id()
+    if not uid:
+        return None, (jsonify({"error": "Authentication required"}), 401)
+    return uid, None
 
 
 @sessions_bp.get("")
 def get_sessions():
-    category_raw = request.args.get("category_id")
-    category_id = None
-    if category_raw is not None:
-        try:
-            category_id = int(category_raw)
-        except ValueError as exc:
-            raise ValueError("'category_id' query parameter must be an integer") from exc
-
+    uid, err = _require_user()
+    if err:
+        return err
+    category_id = request.args.get("category_id", type=int)
     tag = request.args.get("tag")
-    date_from = request.args.get("from")
-    date_to = request.args.get("to")
-
-    sessions = list_sessions(
-        category_id=category_id,
-        tag=tag,
-        date_from=date_from,
-        date_to=date_to,
-    )
-    return jsonify([s.to_dict() for s in sessions]), 200
+    date_from = request.args.get("date_from")
+    date_to = request.args.get("date_to")
+    try:
+        items = list_sessions(
+            user_id=uid,
+            category_id=category_id,
+            tag=tag,
+            date_from=date_from,
+            date_to=date_to,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify([s.to_dict() for s in items]), 200
 
 
 @sessions_bp.post("")
 def post_session():
-    data = request.get_json(silent=True)
-    session = create_session(data)
-    return jsonify(session.to_dict()), 201
+    uid, err = _require_user()
+    if err:
+        return err
+    payload = request.get_json(silent=True) or {}
+    try:
+        item = create_session(uid, payload)
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(item.to_dict()), 201
 
 
 @sessions_bp.delete("/<int:session_id>")
-def delete_session(session_id: int):
-    session = db.session.get(Session, session_id)
-    if session is None:
-        raise LookupError(f"Session {session_id} not found")
-    db.session.delete(session)
-    db.session.commit()
-    return jsonify({"deleted": True, "id": session_id}), 200
+def remove_session(session_id: int):
+    uid, err = _require_user()
+    if err:
+        return err
+    try:
+        delete_session(uid, session_id)
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    return jsonify({"ok": True}), 200

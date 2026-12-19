@@ -34,7 +34,11 @@ def _storage_root() -> Path:
 
 
 def category_folder_path(category: Category) -> Path:
-    folder = _storage_root() / f"{category.id}_{_slugify(category.name)}"
+    folder = (
+        _storage_root()
+        / f"user_{category.user_id}"
+        / f"{category.id}_{_slugify(category.name)}"
+    )
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -81,11 +85,15 @@ def _sync_category_folder(category: Category, old_folder: Path | None = None) ->
         _write_session_file(category, s)
 
 
-def list_categories() -> list[Category]:
-    return Category.query.order_by(Category.id.asc()).all()
+def list_categories(user_id: int) -> list[Category]:
+    return (
+        Category.query.filter_by(user_id=user_id)
+        .order_by(Category.id.asc())
+        .all()
+    )
 
 
-def create_category(payload: dict) -> Category:
+def create_category(user_id: int, payload: dict) -> Category:
     name = str(payload.get("name", "")).strip()
     unit = str(payload.get("unit", "")).strip()
     target_raw = payload.get("target_per_week")
@@ -101,15 +109,17 @@ def create_category(payload: dict) -> Category:
     if target_per_week < 1:
         raise ValueError("target_per_week must be >= 1")
 
-    category = Category(name=name, unit=unit, target_per_week=target_per_week)
+    category = Category(
+        user_id=user_id, name=name, unit=unit, target_per_week=target_per_week
+    )
     db.session.add(category)
     db.session.commit()
     category_folder_path(category)
     return category
 
 
-def update_category(category_id: int, payload: dict) -> Category:
-    category = db.session.get(Category, category_id)
+def update_category(user_id: int, category_id: int, payload: dict) -> Category:
+    category = Category.query.filter_by(id=category_id, user_id=user_id).first()
     if not category:
         raise LookupError(f"Category {category_id} not found")
 
@@ -141,12 +151,12 @@ def update_category(category_id: int, payload: dict) -> Category:
     return category
 
 
-def delete_category(category_id: int) -> None:
-    category = db.session.get(Category, category_id)
+def delete_category(user_id: int, category_id: int) -> None:
+    category = Category.query.filter_by(id=category_id, user_id=user_id).first()
     if not category:
         raise LookupError(f"Category {category_id} not found")
 
-    folder = _storage_root() / f"{category.id}_{_slugify(category.name)}"
+    folder = category_folder_path(category)
     db.session.delete(category)
     db.session.commit()
     if folder.exists():
@@ -172,14 +182,23 @@ def _get_or_create_tags(raw_tags: list[str] | None) -> list[Tag]:
 
 
 def list_sessions(
+    user_id: int,
     category_id: int | None = None,
     tag: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
 ) -> list[Session]:
-    query = Session.query
+    user_cat_ids = [
+        c.id for c in Category.query.filter_by(user_id=user_id).all()
+    ]
+    if not user_cat_ids:
+        return []
+
+    query = Session.query.filter(Session.category_id.in_(user_cat_ids))
 
     if category_id is not None:
+        if category_id not in user_cat_ids:
+            return []
         query = query.filter(Session.category_id == category_id)
     if tag:
         clean_tag = tag.strip().lower()
@@ -192,13 +211,13 @@ def list_sessions(
     return query.order_by(Session.started_at.desc(), Session.id.desc()).all()
 
 
-def create_session(payload: dict) -> Session:
+def create_session(user_id: int, payload: dict) -> Session:
     try:
         category_id = int(payload.get("category_id"))
     except (TypeError, ValueError) as exc:
         raise ValueError("category_id is required") from exc
 
-    category = db.session.get(Category, category_id)
+    category = Category.query.filter_by(id=category_id, user_id=user_id).first()
     if not category:
         raise LookupError(f"Category {category_id} not found")
 
@@ -235,13 +254,17 @@ def create_session(payload: dict) -> Session:
     return session
 
 
-def delete_session(session_id: int) -> None:
+def delete_session(user_id: int, session_id: int) -> None:
     session = db.session.get(Session, session_id)
     if not session:
         raise LookupError(f"Session {session_id} not found")
 
-    category = db.session.get(Category, session.category_id)
+    category = Category.query.filter_by(
+        id=session.category_id, user_id=user_id
+    ).first()
+    if not category:
+        raise LookupError(f"Session {session_id} not found")
+
     db.session.delete(session)
     db.session.commit()
-    if category:
-        _delete_session_file(category, session_id)
+    _delete_session_file(category, session_id)
